@@ -183,30 +183,45 @@ class LLMAdapter:
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
 
-        req = urllib.request.Request(
-            GROQ_API_URL,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-            },
-            method="POST",
-        )
-        try:
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "Mozilla/5.0 (compatible; MisTrackWorkbench/1.1)",
+        }
+
+        def _post_once(target_model: str) -> str:
+            req_payload = dict(payload, model=target_model)
+            req = urllib.request.Request(
+                GROQ_API_URL,
+                data=json.dumps(req_payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
                 choices = body.get("choices") or []
                 if not choices:
                     raise LLMUnavailableError("Groq API returned an empty response.")
                 return str(choices[0].get("message", {}).get("content", "")).strip()
+
+        try:
+            return _post_once(model)
         except urllib.error.HTTPError as exc:
-            detail = ""
+            err_body = ""
             try:
                 err_body = exc.read().decode("utf-8", errors="ignore")
                 err_json = json.loads(err_body)
-                detail = str(err_json.get("error", {}).get("message", err_body))[:220]
+                detail = str(err_json.get("error", {}).get("message", err_body))[:240]
             except Exception:
-                detail = exc.reason
+                detail = err_body[:240].strip() or str(exc.reason)
+
+            # If a preview/specific model returns 403/404 model-permission error, fall back to Groq's production model
+            if exc.code in (403, 404) and model != "openai/gpt-oss-120b":
+                try:
+                    return _post_once("openai/gpt-oss-120b")
+                except Exception:
+                    pass
             raise LLMUnavailableError(f"Groq API error (HTTP {exc.code}): {detail}") from exc
         except LLMUnavailableError:
             raise
